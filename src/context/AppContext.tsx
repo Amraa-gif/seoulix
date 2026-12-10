@@ -1,0 +1,595 @@
+'use client';
+
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import {
+  DailyActivityLog,
+  PartOfSpeech,
+  ReviewRating,
+  StreakData,
+  StreakStatus,
+  UserProfile,
+  VocabWord,
+  WordProgress,
+} from '@/types';
+import { SEED_WORDS } from '@/data/seedWords';
+import { createClient } from '@/lib/supabase/client';
+import {
+  calculateNextProgress,
+  createInitialLearnedProgress,
+} from '@/lib/srs';
+import { evaluateStreakState, getLocalDateString, recordStreakActivity } from '@/lib/streak';
+
+export interface NewWordInput {
+  korean: string;
+  pronunciation: string;
+  partOfSpeech: PartOfSpeech;
+  category?: string;
+  mongolian: string;
+  exampleKo: string;
+  exampleMn: string;
+  usageNote: string;
+}
+
+interface AppContextValue {
+  isReady: boolean;
+  user: UserProfile | null;
+  userId: string | null;
+  logout: () => Promise<void>;
+  updateDailyGoal: (goal: number) => Promise<void>;
+  showGoalModal: boolean;
+  setShowGoalModal: (open: boolean) => void;
+  words: VocabWord[];
+  addWord: (input: NewWordInput) => Promise<void>;
+  addBulkWords: (inputs: NewWordInput[]) => Promise<number>;
+  deleteWord: (wordId: string) => Promise<void>;
+  progressMap: Record<string, WordProgress>;
+  completeWordLesson: (wordId: string) => Promise<void>;
+  submitReview: (wordId: string, rating: ReviewRating) => Promise<void>;
+  streak: StreakData;
+  logs: DailyActivityLog[];
+  dueWords: VocabWord[];
+  newWordsToday: VocabWord[];
+  learnedTodayWords: VocabWord[];
+  upcomingWords: VocabWord[];
+  todayLearnedNew: number;
+  todayReviewed: number;
+}
+
+const AppContext = createContext<AppContextValue | undefined>(undefined);
+
+export function AppProvider({ children }: { children: React.ReactNode }) {
+  const [isReady, setIsReady] = useState(false);
+  const [todayStr, setTodayStr] = useState('');
+  const [nowTimestamp, setNowTimestamp] = useState(0);
+
+  const [userId, setUserId] = useState<string | null>(null);
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [customWords, setCustomWords] = useState<VocabWord[]>([]);
+  const [progressMap, setProgressMap] = useState<Record<string, WordProgress>>({});
+  const [streak, setStreak] = useState<StreakData>({
+    count: 0,
+    longest: 0,
+    lastActiveDate: null,
+    freezeDaysUsed: 0,
+    status: 'active',
+  });
+  const [logs, setLogs] = useState<DailyActivityLog[]>([]);
+  const [showGoalModal, setShowGoalModal] = useState(false);
+
+  const loadUserDataFromSupabase = useCallback(
+    async (uid: string, authEmail: string, authName: string, isGoogle: boolean) => {
+      const supabase = createClient();
+      const currentDayStr = getLocalDateString();
+
+      try {
+        let { data: profileRow } = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('id', uid)
+          .maybeSingle();
+
+        if (!profileRow) {
+          const { data: inserted } = await supabase
+            .from('profiles')
+            .upsert({
+              id: uid,
+              email: authEmail,
+              name: authName,
+              daily_goal: 30,
+              goal_configured: false,
+            })
+            .select()
+            .maybeSingle();
+          profileRow = inserted;
+        }
+
+        const rawStreak: StreakData = {
+          count: profileRow?.streak_count ?? 0,
+          longest: profileRow?.streak_longest ?? 0,
+          lastActiveDate: profileRow?.streak_last_active_date ?? null,
+          freezeDaysUsed: profileRow?.streak_freeze_days_used ?? 0,
+          status: (profileRow?.streak_status as StreakStatus) ?? 'active',
+        };
+
+        const evaluatedStreak = evaluateStreakState(rawStreak, currentDayStr);
+
+        if (
+          profileRow &&
+          (evaluatedStreak.status !== rawStreak.status ||
+            evaluatedStreak.freezeDaysUsed !== rawStreak.freezeDaysUsed ||
+            evaluatedStreak.count !== rawStreak.count)
+        ) {
+          await supabase
+            .from('profiles')
+            .update({
+              streak_count: evaluatedStreak.count,
+              streak_last_active_date: evaluatedStreak.lastActiveDate,
+              streak_freeze_days_used: evaluatedStreak.freezeDaysUsed,
+              streak_status: evaluatedStreak.status,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', uid);
+        }
+
+        const loadedProfile: UserProfile = {
+          email: profileRow?.email ?? authEmail,
+          name: profileRow?.name ?? authName,
+          provider: isGoogle ? 'google' : 'email',
+          dailyGoal: profileRow?.daily_goal ?? 30,
+          goalConfigured: Boolean(profileRow?.goal_configured),
+          createdAt: profileRow?.updated_at ?? new Date().toISOString(),
+        };
+
+        const { data: wordRows } = await supabase
+          .from('user_words')
+          .select('*')
+          .eq('user_id', uid)
+          .order('created_at', { ascending: false });
+
+        const mappedCustomWords: VocabWord[] = (wordRows ?? []).map((r) => ({
+          id: r.id,
+          korean: r.korean,
+          pronunciation: r.pronunciation || r.korean,
+          partOfSpeech: (r.part_of_speech as PartOfSpeech) || 'Нэр үг',
+          category: r.category || 'Миний нэмсэн',
+          mongolian: r.mongolian,
+          exampleKo: r.example_ko || '',
+          exampleMn: r.example_mn || '',
+          usageNote: r.usage_note || '',
+          isCustom: true,
+          createdAt: r.created_at,
+        }));
+
+        const { data: progRows } = await supabase
+          .from('word_progress')
+          .select('*')
+          .eq('user_id', uid);
+
+        const nextProgMap: Record<string, WordProgress> = {};
+        (progRows ?? []).forEach((p) => {
+          nextProgMap[p.word_id] = {
+            wordId: p.word_id,
+            stage: p.stage,
+            repetitions: p.repetitions,
+            correctCount: p.correct_count,
+            wrongCount: p.wrong_count,
+            learnedDate: p.learned_date,
+            lastReviewedAt: p.last_reviewed_at,
+            nextReviewAt: p.next_review_at,
+          };
+        });
+
+        const { data: logRows } = await supabase
+          .from('daily_logs')
+          .select('*')
+          .eq('user_id', uid);
+
+        const mappedLogs: DailyActivityLog[] = (logRows ?? []).map((l) => ({
+          date: l.log_date,
+          learnedNew: l.learned_new,
+          reviewedCount: l.reviewed_count,
+          correctCount: l.correct_count,
+        }));
+
+        setUserId(uid);
+        setUser(loadedProfile);
+        setCustomWords(mappedCustomWords);
+        setProgressMap(nextProgMap);
+        setStreak(evaluatedStreak);
+        setLogs(mappedLogs);
+
+        if (!loadedProfile.goalConfigured) {
+          setShowGoalModal(true);
+        }
+      } catch {
+        // Fallback so authenticated user can still enter dashboard even if DB tables are pending
+        setUserId(uid);
+        setUser({
+          email: authEmail,
+          name: authName,
+          provider: isGoogle ? 'google' : 'email',
+          dailyGoal: 30,
+          goalConfigured: false,
+          createdAt: new Date().toISOString(),
+        });
+        setShowGoalModal(true);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    let mounted = true;
+    const now = new Date();
+    setTodayStr(getLocalDateString(now));
+    setNowTimestamp(now.getTime());
+
+    let supabase;
+    try {
+      supabase = createClient();
+    } catch {
+      setIsReady(true);
+      return;
+    }
+
+    const initAuth = async () => {
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+
+        if (session?.user && mounted) {
+          const u = session.user;
+          const name =
+            u.user_metadata?.full_name ||
+            u.user_metadata?.name ||
+            u.email?.split('@')[0] ||
+            'Суралцагч';
+          const isGoogle = u.app_metadata?.provider === 'google';
+          await loadUserDataFromSupabase(u.id, u.email ?? '', name, isGoogle);
+        }
+      } finally {
+        if (mounted) setIsReady(true);
+      }
+    };
+
+    initAuth();
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if (!mounted) return;
+      if (session?.user) {
+        const u = session.user;
+        const name =
+          u.user_metadata?.full_name ||
+          u.user_metadata?.name ||
+          u.email?.split('@')[0] ||
+          'Суралцагч';
+        const isGoogle = u.app_metadata?.provider === 'google';
+        await loadUserDataFromSupabase(u.id, u.email ?? '', name, isGoogle);
+        setIsReady(true);
+      } else if (event === 'SIGNED_OUT') {
+        setUserId(null);
+        setUser(null);
+        setCustomWords([]);
+        setProgressMap({});
+        setLogs([]);
+        setShowGoalModal(false);
+        setIsReady(true);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, [loadUserDataFromSupabase]);
+
+  const words = useMemo(() => [...customWords, ...SEED_WORDS], [customWords]);
+
+  const logout = async () => {
+    const supabase = createClient();
+    await supabase.auth.signOut();
+  };
+
+  const updateDailyGoal = async (goal: number) => {
+    if (!user || !userId) return;
+    const supabase = createClient();
+    const clamped = Math.max(1, Math.min(200, Math.round(goal)));
+    setUser({ ...user, dailyGoal: clamped, goalConfigured: true });
+    setShowGoalModal(false);
+
+    await supabase
+      .from('profiles')
+      .update({
+        daily_goal: clamped,
+        goal_configured: true,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', userId);
+  };
+
+  const addWord = async (input: NewWordInput) => {
+    if (!userId) return;
+    const supabase = createClient();
+    const id = `custom-${Date.now()}`;
+    const createdAt = new Date().toISOString();
+
+    const newItem: VocabWord = {
+      id,
+      korean: input.korean,
+      pronunciation: input.pronunciation || input.korean,
+      partOfSpeech: input.partOfSpeech,
+      category: input.category || 'Миний нэмсэн',
+      mongolian: input.mongolian,
+      exampleKo: input.exampleKo,
+      exampleMn: input.exampleMn,
+      usageNote: input.usageNote,
+      isCustom: true,
+      createdAt,
+    };
+
+    setCustomWords((prev) => [newItem, ...prev]);
+
+    await supabase.from('user_words').insert({
+      id,
+      user_id: userId,
+      korean: newItem.korean,
+      pronunciation: newItem.pronunciation,
+      part_of_speech: newItem.partOfSpeech,
+      category: newItem.category,
+      mongolian: newItem.mongolian,
+      example_ko: newItem.exampleKo,
+      example_mn: newItem.exampleMn,
+      usage_note: newItem.usageNote,
+      created_at: createdAt,
+    });
+  };
+
+  const addBulkWords = async (inputs: NewWordInput[]): Promise<number> => {
+    if (!userId || inputs.length === 0) return 0;
+    const supabase = createClient();
+    const now = Date.now();
+    const createdAt = new Date().toISOString();
+
+    const rows = inputs.map((item, idx) => ({
+      id: `bulk-${now}-${idx}`,
+      user_id: userId,
+      korean: item.korean.trim(),
+      pronunciation: (item.pronunciation || item.korean).trim(),
+      part_of_speech: item.partOfSpeech || 'Нэр үг',
+      category: item.category || 'Бөөнөөр оруулсан',
+      mongolian: item.mongolian.trim(),
+      example_ko: item.exampleKo?.trim() || '',
+      example_mn: item.exampleMn?.trim() || '',
+      usage_note: item.usageNote?.trim() || '',
+      created_at: createdAt,
+    }));
+
+    const { error } = await supabase.from('user_words').insert(rows);
+    if (error) return 0;
+
+    const mapped: VocabWord[] = rows.map((r) => ({
+      id: r.id,
+      korean: r.korean,
+      pronunciation: r.pronunciation,
+      partOfSpeech: r.part_of_speech as PartOfSpeech,
+      category: r.category,
+      mongolian: r.mongolian,
+      exampleKo: r.example_ko,
+      exampleMn: r.example_mn,
+      usageNote: r.usage_note,
+      isCustom: true,
+      createdAt: r.created_at,
+    }));
+
+    setCustomWords((prev) => [...mapped, ...prev]);
+    return mapped.length;
+  };
+
+  const deleteWord = async (wordId: string) => {
+    if (!userId) return;
+    const supabase = createClient();
+    setCustomWords((prev) => prev.filter((w) => w.id !== wordId));
+    setProgressMap((prev) => {
+      const copy = { ...prev };
+      delete copy[wordId];
+      return copy;
+    });
+
+    await supabase.from('user_words').delete().eq('id', wordId).eq('user_id', userId);
+    await supabase.from('word_progress').delete().eq('word_id', wordId).eq('user_id', userId);
+  };
+
+  const syncStreakAndLog = async (
+    uid: string,
+    currentDayStr: string,
+    nextStreak: StreakData,
+    logDelta: { learnedNew: number; reviewedCount: number; correctCount: number }
+  ) => {
+    const supabase = createClient();
+    const existingLog = logs.find((l) => l.date === currentDayStr);
+    const updatedLog: DailyActivityLog = {
+      date: currentDayStr,
+      learnedNew: (existingLog?.learnedNew ?? 0) + logDelta.learnedNew,
+      reviewedCount: (existingLog?.reviewedCount ?? 0) + logDelta.reviewedCount,
+      correctCount: (existingLog?.correctCount ?? 0) + logDelta.correctCount,
+    };
+
+    setStreak(nextStreak);
+    setLogs((prev) => {
+      const idx = prev.findIndex((l) => l.date === currentDayStr);
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = updatedLog;
+        return copy;
+      }
+      return [...prev, updatedLog];
+    });
+
+    await Promise.all([
+      supabase
+        .from('profiles')
+        .update({
+          streak_count: nextStreak.count,
+          streak_longest: nextStreak.longest,
+          streak_last_active_date: nextStreak.lastActiveDate,
+          streak_freeze_days_used: nextStreak.freezeDaysUsed,
+          streak_status: nextStreak.status,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', uid),
+      supabase.from('daily_logs').upsert({
+        user_id: uid,
+        log_date: currentDayStr,
+        learned_new: updatedLog.learnedNew,
+        reviewed_count: updatedLog.reviewedCount,
+        correct_count: updatedLog.correctCount,
+      }),
+    ]);
+  };
+
+  const completeWordLesson = async (wordId: string) => {
+    if (!userId || progressMap[wordId]) return;
+    const supabase = createClient();
+    const now = new Date();
+    const currentDayStr = getLocalDateString(now);
+    setTodayStr(currentDayStr);
+    setNowTimestamp(now.getTime());
+
+    const initialProg = createInitialLearnedProgress(wordId, now);
+    const nextStreak = recordStreakActivity(streak, currentDayStr);
+
+    setProgressMap((prev) => ({ ...prev, [wordId]: initialProg }));
+
+    await supabase.from('word_progress').upsert({
+      user_id: userId,
+      word_id: wordId,
+      stage: initialProg.stage,
+      repetitions: initialProg.repetitions,
+      correct_count: initialProg.correctCount,
+      wrong_count: initialProg.wrongCount,
+      learned_date: initialProg.learnedDate,
+      last_reviewed_at: initialProg.lastReviewedAt,
+      next_review_at: initialProg.nextReviewAt,
+    });
+
+    await syncStreakAndLog(userId, currentDayStr, nextStreak, {
+      learnedNew: 1,
+      reviewedCount: 0,
+      correctCount: 0,
+    });
+  };
+
+  const submitReview = async (wordId: string, rating: ReviewRating) => {
+    if (!userId) return;
+    const supabase = createClient();
+    const now = new Date();
+    const currentDayStr = getLocalDateString(now);
+    setTodayStr(currentDayStr);
+    setNowTimestamp(now.getTime());
+
+    const existing = progressMap[wordId];
+    const isFirstTime = !existing;
+
+    const updatedRecord = calculateNextProgress(wordId, existing, rating, now);
+    const nextStreak = recordStreakActivity(streak, currentDayStr);
+
+    setProgressMap((prev) => ({ ...prev, [wordId]: updatedRecord }));
+
+    await supabase.from('word_progress').upsert({
+      user_id: userId,
+      word_id: wordId,
+      stage: updatedRecord.stage,
+      repetitions: updatedRecord.repetitions,
+      correct_count: updatedRecord.correctCount,
+      wrong_count: updatedRecord.wrongCount,
+      learned_date: updatedRecord.learnedDate,
+      last_reviewed_at: updatedRecord.lastReviewedAt,
+      next_review_at: updatedRecord.nextReviewAt,
+    });
+
+    await syncStreakAndLog(userId, currentDayStr, nextStreak, {
+      learnedNew: isFirstTime ? 1 : 0,
+      reviewedCount: 1,
+      correctCount: rating !== 'again' ? 1 : 0,
+    });
+  };
+
+  const learnedTodayWords = useMemo(() => {
+    if (!todayStr) return [];
+    return words.filter((w) => progressMap[w.id]?.learnedDate === todayStr);
+  }, [words, progressMap, todayStr]);
+
+  const todayLearnedNew = learnedTodayWords.length;
+  const todayLog = todayStr ? logs.find((l) => l.date === todayStr) : undefined;
+  const todayReviewed = todayLog?.reviewedCount ?? 0;
+
+  const dueWords = useMemo(() => {
+    if (!nowTimestamp) return [];
+    return words.filter((w) => {
+      const prog = progressMap[w.id];
+      return prog ? new Date(prog.nextReviewAt).getTime() <= nowTimestamp : false;
+    });
+  }, [words, progressMap, nowTimestamp]);
+
+  const newWordsToday = useMemo(() => {
+    const goal = user?.dailyGoal ?? 30;
+    const remainingSlots = Math.max(0, goal - todayLearnedNew);
+    if (remainingSlots === 0) return [];
+    const unseen = words.filter((w) => !progressMap[w.id]);
+    return unseen.slice(0, remainingSlots);
+  }, [words, progressMap, user?.dailyGoal, todayLearnedNew]);
+
+  const upcomingWords = useMemo(() => {
+    if (!nowTimestamp) return [];
+    return words
+      .filter((w) => {
+        const prog = progressMap[w.id];
+        return prog ? new Date(prog.nextReviewAt).getTime() > nowTimestamp : false;
+      })
+      .sort(
+        (a, b) =>
+          new Date(progressMap[a.id].nextReviewAt).getTime() -
+          new Date(progressMap[b.id].nextReviewAt).getTime()
+      );
+  }, [words, progressMap, nowTimestamp]);
+
+  return (
+    <AppContext.Provider
+      value={{
+        isReady,
+        user,
+        userId,
+        logout,
+        updateDailyGoal,
+        showGoalModal,
+        setShowGoalModal,
+        words,
+        addWord,
+        addBulkWords,
+        deleteWord,
+        progressMap,
+        completeWordLesson,
+        submitReview,
+        streak,
+        logs,
+        dueWords,
+        newWordsToday,
+        learnedTodayWords,
+        upcomingWords,
+        todayLearnedNew,
+        todayReviewed,
+      }}
+    >
+      {children}
+    </AppContext.Provider>
+  );
+}
+
+export function useApp() {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useApp must be used inside AppProvider');
+  return ctx;
+}
