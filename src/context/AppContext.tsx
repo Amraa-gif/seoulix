@@ -57,6 +57,97 @@ interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | undefined>(undefined);
 
+const SUPABASE_PAGE_SIZE = 1000;
+
+async function fetchAllUserWords(uid: string): Promise<VocabWord[]> {
+  const supabase = createClient();
+  const seenIds = new Set<string>();
+  const allWords: VocabWord[] = [];
+  let from = 0;
+
+  while (true) {
+    const to = from + SUPABASE_PAGE_SIZE - 1;
+    const { data, error } = await supabase
+      .from('user_words')
+      .select('*')
+      .eq('user_id', uid)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: true })
+      .range(from, to);
+
+    if (error) {
+      console.error('user_words татахад алдаа гарлаа:', error);
+      break;
+    }
+
+    if (!data || data.length === 0) break;
+
+    for (const r of data) {
+      if (seenIds.has(r.id)) continue;
+      seenIds.add(r.id);
+      allWords.push({
+        id: r.id,
+        korean: r.korean,
+        pronunciation: r.pronunciation || r.korean,
+        partOfSpeech: (r.part_of_speech as PartOfSpeech) || 'Нэр үг',
+        category: r.category || 'Миний нэмсэн',
+        mongolian: r.mongolian,
+        exampleKo: r.example_ko || '',
+        exampleMn: r.example_mn || '',
+        usageNote: r.usage_note || '',
+        isCustom: true,
+        createdAt: r.created_at,
+      });
+    }
+
+    if (data.length < SUPABASE_PAGE_SIZE) break;
+    from += SUPABASE_PAGE_SIZE;
+  }
+
+  return allWords;
+}
+
+async function fetchAllWordProgress(uid: string): Promise<Record<string, WordProgress>> {
+  const supabase = createClient();
+  const nextProgMap: Record<string, WordProgress> = {};
+  let from = 0;
+
+  while (true) {
+    const to = from + SUPABASE_PAGE_SIZE - 1;
+    const { data, error } = await supabase
+      .from('word_progress')
+      .select('*')
+      .eq('user_id', uid)
+      .order('word_id', { ascending: true })
+      .range(from, to);
+
+    if (error) {
+      console.error('word_progress татахад алдаа гарлаа:', error);
+      break;
+    }
+
+    if (!data || data.length === 0) break;
+
+    for (const p of data) {
+      nextProgMap[p.word_id] = {
+        wordId: p.word_id,
+        stage: p.stage,
+        repetitions: p.repetitions,
+        correctCount: p.correct_count,
+        wrongCount: p.wrong_count,
+        learnedDate: p.learned_date,
+        lastReviewedAt: p.last_reviewed_at,
+        nextReviewAt: p.next_review_at,
+      };
+    }
+
+    if (data.length < SUPABASE_PAGE_SIZE) break;
+    from += SUPABASE_PAGE_SIZE;
+  }
+
+  return nextProgMap;
+}
+
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [isReady, setIsReady] = useState(false);
   const [todayStr, setTodayStr] = useState('');
@@ -140,44 +231,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           createdAt: profileRow?.updated_at ?? new Date().toISOString(),
         };
 
-        const { data: wordRows } = await supabase
-          .from('user_words')
-          .select('*')
-          .eq('user_id', uid)
-          .order('created_at', { ascending: false });
-
-        const mappedCustomWords: VocabWord[] = (wordRows ?? []).map((r) => ({
-          id: r.id,
-          korean: r.korean,
-          pronunciation: r.pronunciation || r.korean,
-          partOfSpeech: (r.part_of_speech as PartOfSpeech) || 'Нэр үг',
-          category: r.category || 'Миний нэмсэн',
-          mongolian: r.mongolian,
-          exampleKo: r.example_ko || '',
-          exampleMn: r.example_mn || '',
-          usageNote: r.usage_note || '',
-          isCustom: true,
-          createdAt: r.created_at,
-        }));
-
-        const { data: progRows } = await supabase
-          .from('word_progress')
-          .select('*')
-          .eq('user_id', uid);
-
-        const nextProgMap: Record<string, WordProgress> = {};
-        (progRows ?? []).forEach((p) => {
-          nextProgMap[p.word_id] = {
-            wordId: p.word_id,
-            stage: p.stage,
-            repetitions: p.repetitions,
-            correctCount: p.correct_count,
-            wrongCount: p.wrong_count,
-            learnedDate: p.learned_date,
-            lastReviewedAt: p.last_reviewed_at,
-            nextReviewAt: p.next_review_at,
-          };
-        });
+        const [mappedCustomWords, nextProgMap] = await Promise.all([
+          fetchAllUserWords(uid),
+          fetchAllWordProgress(uid),
+        ]);
 
         const { data: logRows } = await supabase
           .from('daily_logs')
