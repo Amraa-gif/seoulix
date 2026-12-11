@@ -19,6 +19,8 @@ import {
 } from '@/lib/srs';
 import { evaluateStreakState, getLocalDateString, recordStreakActivity } from '@/lib/streak';
 
+export type StudyOrderMode = 'smart' | 'easiest' | 'oldest' | 'newest';
+
 export interface NewWordInput {
   korean: string;
   pronunciation: string;
@@ -38,6 +40,8 @@ interface AppContextValue {
   updateDailyGoal: (goal: number) => Promise<void>;
   showGoalModal: boolean;
   setShowGoalModal: (open: boolean) => void;
+  studyOrder: StudyOrderMode;
+  setStudyOrder: (order: StudyOrderMode) => void;
   words: VocabWord[];
   addWord: (input: NewWordInput) => Promise<void>;
   addBulkWords: (inputs: NewWordInput[]) => Promise<number>;
@@ -59,6 +63,46 @@ const AppContext = createContext<AppContextValue | undefined>(undefined);
 
 const SUPABASE_PAGE_SIZE = 1000;
 
+function parseBulkId(id: string): { batchTs: number; itemIdx: number } | null {
+  const match = /^bulk-(\d+)-(\d+)$/.exec(id);
+  if (!match) return null;
+  return {
+    batchTs: Number(match[1]),
+    itemIdx: Number(match[2]),
+  };
+}
+
+function getChronologicalRank(word: VocabWord): number {
+  const bulk = parseBulkId(word.id);
+  if (bulk) {
+    return bulk.batchTs * 10000 + bulk.itemIdx;
+  }
+  const singleMatch = /^custom-(\d+)$/.exec(word.id);
+  if (singleMatch) {
+    return Number(singleMatch[1]) * 10000;
+  }
+  return new Date(word.createdAt).getTime() * 10000;
+}
+
+function getPedagogicalDifficultyScore(word: VocabWord): number {
+  const cleanLen = word.korean.replace(/\s+/g, '').length;
+  const isIdiom =
+    word.partOfSpeech === 'Хэлц' ||
+    word.category.toLowerCase().includes('хэлц');
+  const isTopikAdvanced =
+    word.category.includes('TOPIK II') ||
+    word.category.includes('Ахисан');
+
+  let tierWeight = 0;
+  if (isIdiom) {
+    tierWeight = 2000;
+  } else if (isTopikAdvanced) {
+    tierWeight = 1000;
+  }
+
+  return tierWeight + cleanLen * 12;
+}
+
 async function fetchAllUserWords(uid: string): Promise<VocabWord[]> {
   const supabase = createClient();
   const seenIds = new Set<string>();
@@ -71,7 +115,7 @@ async function fetchAllUserWords(uid: string): Promise<VocabWord[]> {
       .from('user_words')
       .select('*')
       .eq('user_id', uid)
-      .order('created_at', { ascending: false })
+      .order('created_at', { ascending: true })
       .order('id', { ascending: true })
       .range(from, to);
 
@@ -166,6 +210,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   });
   const [logs, setLogs] = useState<DailyActivityLog[]>([]);
   const [showGoalModal, setShowGoalModal] = useState(false);
+  const [studyOrder, setStudyOrder] = useState<StudyOrderMode>('smart');
 
   const loadUserDataFromSupabase = useCallback(
     async (uid: string, authEmail: string, authName: string, isGoogle: boolean) => {
@@ -259,7 +304,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setShowGoalModal(true);
         }
       } catch {
-        // Fallback so authenticated user can still enter dashboard even if DB tables are pending
         setUserId(uid);
         setUser({
           email: authEmail,
@@ -343,7 +387,53 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, [loadUserDataFromSupabase]);
 
-  const words = useMemo(() => [...customWords, ...SEED_WORDS], [customWords]);
+  const words = useMemo(() => {
+    const manualWords = customWords
+      .filter((w) => w.id.startsWith('custom-'))
+      .sort((a, b) => getChronologicalRank(a) - getChronologicalRank(b));
+
+    const bulkWords = customWords
+      .filter((w) => !w.id.startsWith('custom-'))
+      .sort((a, b) => getChronologicalRank(a) - getChronologicalRank(b));
+
+    if (studyOrder === 'newest') {
+      return [...[...customWords].sort((a, b) => getChronologicalRank(b) - getChronologicalRank(a)), ...SEED_WORDS];
+    }
+
+    if (studyOrder === 'oldest') {
+      return [...SEED_WORDS, ...manualWords, ...bulkWords];
+    }
+
+    if (studyOrder === 'easiest') {
+      const all = [...SEED_WORDS, ...manualWords, ...bulkWords];
+      return all.sort((a, b) => {
+        const diffA = getPedagogicalDifficultyScore(a) + (a.isCustom ? 150 : 0);
+        const diffB = getPedagogicalDifficultyScore(b) + (b.isCustom ? 150 : 0);
+        if (diffA !== diffB) return diffA - diffB;
+        return getChronologicalRank(a) - getChronologicalRank(b);
+      });
+    }
+
+    // Default 'smart':
+    // 1) 105 foundational SEED_WORDS
+    // 2) Manually added single custom words
+    // 3) Bulk packs grouped by difficulty tier (Everyday/Intermediate -> TOPIK II Advanced -> Idioms),
+    //    preserving pack upload order & shorter core words first
+    const smartBulk = [...bulkWords].sort((a, b) => {
+      const scoreA = getPedagogicalDifficultyScore(a);
+      const scoreB = getPedagogicalDifficultyScore(b);
+      const tierA = Math.floor(scoreA / 1000);
+      const tierB = Math.floor(scoreB / 1000);
+      if (tierA !== tierB) return tierA - tierB;
+
+      const rankA = getChronologicalRank(a);
+      const rankB = getChronologicalRank(b);
+      if (rankA !== rankB) return rankA - rankB;
+      return scoreA - scoreB;
+    });
+
+    return [...SEED_WORDS, ...manualWords, ...smartBulk];
+  }, [customWords, studyOrder]);
 
   const logout = async () => {
     const supabase = createClient();
@@ -387,7 +477,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       createdAt,
     };
 
-    setCustomWords((prev) => [newItem, ...prev]);
+    setCustomWords((prev) => [...prev, newItem]);
 
     await supabase.from('user_words').insert({
       id,
@@ -441,7 +531,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       createdAt: r.created_at,
     }));
 
-    setCustomWords((prev) => [...mapped, ...prev]);
+    setCustomWords((prev) => [...prev, ...mapped]);
     return mapped.length;
   };
 
@@ -623,6 +713,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         updateDailyGoal,
         showGoalModal,
         setShowGoalModal,
+        studyOrder,
+        setStudyOrder,
         words,
         addWord,
         addBulkWords,

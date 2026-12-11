@@ -5,6 +5,7 @@ import Link from 'next/link';
 import {
   ArrowLeft,
   ArrowRight,
+  ArrowUpDown,
   BookOpen,
   Calendar,
   CheckCircle2,
@@ -14,11 +15,18 @@ import {
   Sparkles,
   Volume2,
 } from 'lucide-react';
-import { useApp } from '@/context/AppContext';
+import { StudyOrderMode, useApp } from '@/context/AppContext';
 import { ReviewRating, VocabWord } from '@/types';
 import { addDaysIso, SRS_STAGES } from '@/lib/srs';
 
 type StudyMode = 'learn' | 'review';
+
+const ORDER_OPTIONS: { id: StudyOrderMode; label: string }[] = [
+  { id: 'smart', label: 'Ухаалаг (Суурь → Ахисан)' },
+  { id: 'easiest', label: 'Хялбар / Богино үгээс' },
+  { id: 'oldest', label: 'Багц 1 → 68 дарааллаар' },
+  { id: 'newest', label: 'Сүүлд нэмснээс' },
+];
 
 function formatShortFutureDate(daysFromNow: number): string {
   const target = new Date(addDaysIso(new Date(), daysFromNow));
@@ -28,6 +36,8 @@ function formatShortFutureDate(daysFromNow: number): string {
 export default function StudyPage() {
   const {
     user,
+    studyOrder,
+    setStudyOrder,
     dueWords,
     newWordsToday,
     learnedTodayWords,
@@ -94,7 +104,6 @@ export default function StudyPage() {
     if (!activeReviewWord) return;
 
     if (practiceTodayMode) {
-      // Self-check mode: if forgotten, re-queue at the end of this check; otherwise remove from queue
       if (rating === 'again') {
         setPracticeQueue((prev) => [...prev.slice(1), prev[0]]);
       } else {
@@ -105,7 +114,6 @@ export default function StudyPage() {
       return;
     }
 
-    // Real Ebbinghaus scheduled review
     submitReview(activeReviewWord.id, rating);
     setFlipped(false);
     setReviewCompletedCount((c) => c + 1);
@@ -187,27 +195,54 @@ export default function StudyPage() {
       ========================================================= */}
       {mode === 'learn' && (
         <div className="space-y-6">
-          <div className="rounded-2xl border border-slate-800 bg-[#111724] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h1 className="text-lg font-bold text-white">
-                Өнөөдрийн шинэ үгийн хичээл ({todayLearnedNew} / {user?.dailyGoal} үг сурсан)
-              </h1>
-              <p className="text-sm text-slate-300 mt-0.5">
-                Үг бүрийн утга, дуудлага, хэрэглээг сайн ойлгоод доорх товчийг дарна уу.
-              </p>
+          <div className="rounded-2xl border border-slate-800 bg-[#111724] p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h1 className="text-lg font-bold text-white">
+                  Өнөөдрийн шинэ үгийн хичээл ({todayLearnedNew} / {user?.dailyGoal} үг сурсан)
+                </h1>
+                <p className="text-sm text-slate-300 mt-0.5">
+                  Үг бүрийн утга, дуудлага, хэрэглээг сайн ойлгоод доорх товчийг дарна уу.
+                </p>
+              </div>
+
+              {newWordsToday.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllTodayList((v) => !v)}
+                  className="px-4 py-2 rounded-xl border border-slate-700 bg-[#0b0f17] hover:bg-slate-800 text-sm font-semibold text-sky-300 shrink-0 cursor-pointer"
+                >
+                  {showAllTodayList
+                    ? 'Нэг нэгээр заах горим'
+                    : `Бүх ${newWordsToday.length} үгийг жагсаалтаар харах`}
+                </button>
+              )}
             </div>
 
-            {newWordsToday.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setShowAllTodayList((v) => !v)}
-                className="px-4 py-2 rounded-xl border border-slate-700 bg-[#0b0f17] hover:bg-slate-800 text-sm font-semibold text-sky-300 shrink-0 cursor-pointer"
-              >
-                {showAllTodayList
-                  ? 'Нэг нэгээр заах горим'
-                  : `Бүх ${newWordsToday.length} үгийг жагсаалтаар харах`}
-              </button>
-            )}
+            {/* Study Curriculum Order Selector */}
+            <div className="pt-3 border-t border-slate-800/80 flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-400 mr-1">
+                <ArrowUpDown className="w-3.5 h-3.5 text-sky-400" />
+                Заах дараалал:
+              </span>
+              {ORDER_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setStudyOrder(opt.id);
+                    setLessonIndex(0);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                    studyOrder === opt.id
+                      ? 'bg-sky-500/20 text-sky-300 border border-sky-400/40'
+                      : 'bg-[#0b0f17] text-slate-400 border border-slate-800 hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           {newWordsToday.length === 0 ? (
