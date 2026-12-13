@@ -16,6 +16,7 @@ import { createClient } from '@/lib/supabase/client';
 import {
   calculateNextProgress,
   createInitialLearnedProgress,
+  isDueForReview,
 } from '@/lib/srs';
 import { evaluateStreakState, getLocalDateString, recordStreakActivity } from '@/lib/streak';
 
@@ -192,6 +193,47 @@ async function fetchAllWordProgress(uid: string): Promise<Record<string, WordPro
   return nextProgMap;
 }
 
+async function persistWordProgressRow(uid: string, prog: WordProgress): Promise<void> {
+  const supabase = createClient();
+  const payload = {
+    user_id: uid,
+    word_id: prog.wordId,
+    stage: prog.stage,
+    repetitions: prog.repetitions,
+    correct_count: prog.correctCount,
+    wrong_count: prog.wrongCount,
+    learned_date: prog.learnedDate,
+    last_reviewed_at: prog.lastReviewedAt,
+    next_review_at: prog.nextReviewAt,
+  };
+
+  const { error } = await supabase
+    .from('word_progress')
+    .upsert(payload, { onConflict: 'user_id,word_id' });
+
+  if (error) {
+    // Fallback if table uses a separate primary key without composite unique constraint
+    const { data: updatedRows } = await supabase
+      .from('word_progress')
+      .update({
+        stage: prog.stage,
+        repetitions: prog.repetitions,
+        correct_count: prog.correctCount,
+        wrong_count: prog.wrongCount,
+        learned_date: prog.learnedDate,
+        last_reviewed_at: prog.lastReviewedAt,
+        next_review_at: prog.nextReviewAt,
+      })
+      .eq('user_id', uid)
+      .eq('word_id', prog.wordId)
+      .select('word_id');
+
+    if (!updatedRows || updatedRows.length === 0) {
+      await supabase.from('word_progress').insert(payload);
+    }
+  }
+}
+
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [isReady, setIsReady] = useState(false);
   const [todayStr, setTodayStr] = useState('');
@@ -211,6 +253,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [logs, setLogs] = useState<DailyActivityLog[]>([]);
   const [showGoalModal, setShowGoalModal] = useState(false);
   const [studyOrder, setStudyOrder] = useState<StudyOrderMode>('smart');
+
+  const syncClock = useCallback(() => {
+    const now = new Date();
+    setTodayStr(getLocalDateString(now));
+    setNowTimestamp(now.getTime());
+  }, []);
 
   const loadUserDataFromSupabase = useCallback(
     async (uid: string, authEmail: string, authName: string, isGoogle: boolean) => {
@@ -321,16 +369,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let mounted = true;
-    const now = new Date();
-    setTodayStr(getLocalDateString(now));
-    setNowTimestamp(now.getTime());
+    syncClock();
+
+    const interval = window.setInterval(syncClock, 60 * 1000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncClock();
+    };
+    window.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', syncClock);
 
     let supabase;
     try {
       supabase = createClient();
     } catch {
       setIsReady(true);
-      return;
+      return () => {
+        window.clearInterval(interval);
+        window.removeEventListener('visibilitychange', onVisibility);
+        window.removeEventListener('focus', syncClock);
+      };
     }
 
     const initAuth = async () => {
@@ -383,9 +440,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       mounted = false;
+      window.clearInterval(interval);
+      window.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', syncClock);
       subscription.unsubscribe();
     };
-  }, [loadUserDataFromSupabase]);
+  }, [loadUserDataFromSupabase, syncClock]);
 
   const words = useMemo(() => {
     const manualWords = customWords
@@ -414,11 +474,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       });
     }
 
-    // Default 'smart':
-    // 1) 105 foundational SEED_WORDS
-    // 2) Manually added single custom words
-    // 3) Bulk packs grouped by difficulty tier (Everyday/Intermediate -> TOPIK II Advanced -> Idioms),
-    //    preserving pack upload order & shorter core words first
     const smartBulk = [...bulkWords].sort((a, b) => {
       const scoreA = getPedagogicalDifficultyScore(a);
       const scoreB = getPedagogicalDifficultyScore(b);
@@ -575,7 +630,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return [...prev, updatedLog];
     });
 
-    await Promise.all([
+    const logPayload = {
+      user_id: uid,
+      log_date: currentDayStr,
+      learned_new: updatedLog.learnedNew,
+      reviewed_count: updatedLog.reviewedCount,
+      correct_count: updatedLog.correctCount,
+    };
+
+    const [, logRes] = await Promise.all([
       supabase
         .from('profiles')
         .update({
@@ -587,19 +650,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           updated_at: new Date().toISOString(),
         })
         .eq('id', uid),
-      supabase.from('daily_logs').upsert({
-        user_id: uid,
-        log_date: currentDayStr,
-        learned_new: updatedLog.learnedNew,
-        reviewed_count: updatedLog.reviewedCount,
-        correct_count: updatedLog.correctCount,
-      }),
+      supabase
+        .from('daily_logs')
+        .upsert(logPayload, { onConflict: 'user_id,log_date' }),
     ]);
+
+    if (logRes.error) {
+      const { data: updated } = await supabase
+        .from('daily_logs')
+        .update({
+          learned_new: updatedLog.learnedNew,
+          reviewed_count: updatedLog.reviewedCount,
+          correct_count: updatedLog.correctCount,
+        })
+        .eq('user_id', uid)
+        .eq('log_date', currentDayStr)
+        .select('log_date');
+
+      if (!updated || updated.length === 0) {
+        await supabase.from('daily_logs').insert(logPayload);
+      }
+    }
   };
 
   const completeWordLesson = async (wordId: string) => {
     if (!userId || progressMap[wordId]) return;
-    const supabase = createClient();
     const now = new Date();
     const currentDayStr = getLocalDateString(now);
     setTodayStr(currentDayStr);
@@ -610,18 +685,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     setProgressMap((prev) => ({ ...prev, [wordId]: initialProg }));
 
-    await supabase.from('word_progress').upsert({
-      user_id: userId,
-      word_id: wordId,
-      stage: initialProg.stage,
-      repetitions: initialProg.repetitions,
-      correct_count: initialProg.correctCount,
-      wrong_count: initialProg.wrongCount,
-      learned_date: initialProg.learnedDate,
-      last_reviewed_at: initialProg.lastReviewedAt,
-      next_review_at: initialProg.nextReviewAt,
-    });
-
+    await persistWordProgressRow(userId, initialProg);
     await syncStreakAndLog(userId, currentDayStr, nextStreak, {
       learnedNew: 1,
       reviewedCount: 0,
@@ -631,7 +695,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const submitReview = async (wordId: string, rating: ReviewRating) => {
     if (!userId) return;
-    const supabase = createClient();
     const now = new Date();
     const currentDayStr = getLocalDateString(now);
     setTodayStr(currentDayStr);
@@ -645,18 +708,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     setProgressMap((prev) => ({ ...prev, [wordId]: updatedRecord }));
 
-    await supabase.from('word_progress').upsert({
-      user_id: userId,
-      word_id: wordId,
-      stage: updatedRecord.stage,
-      repetitions: updatedRecord.repetitions,
-      correct_count: updatedRecord.correctCount,
-      wrong_count: updatedRecord.wrongCount,
-      learned_date: updatedRecord.learnedDate,
-      last_reviewed_at: updatedRecord.lastReviewedAt,
-      next_review_at: updatedRecord.nextReviewAt,
-    });
-
+    await persistWordProgressRow(userId, updatedRecord);
     await syncStreakAndLog(userId, currentDayStr, nextStreak, {
       learnedNew: isFirstTime ? 1 : 0,
       reviewedCount: 1,
@@ -675,10 +727,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const dueWords = useMemo(() => {
     if (!nowTimestamp) return [];
-    return words.filter((w) => {
-      const prog = progressMap[w.id];
-      return prog ? new Date(prog.nextReviewAt).getTime() <= nowTimestamp : false;
-    });
+    const nowDate = new Date(nowTimestamp);
+    return words
+      .filter((w) => isDueForReview(progressMap[w.id], nowDate))
+      .sort(
+        (a, b) =>
+          new Date(progressMap[a.id].nextReviewAt).getTime() -
+          new Date(progressMap[b.id].nextReviewAt).getTime()
+      );
   }, [words, progressMap, nowTimestamp]);
 
   const newWordsToday = useMemo(() => {
@@ -691,10 +747,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const upcomingWords = useMemo(() => {
     if (!nowTimestamp) return [];
+    const nowDate = new Date(nowTimestamp);
     return words
       .filter((w) => {
         const prog = progressMap[w.id];
-        return prog ? new Date(prog.nextReviewAt).getTime() > nowTimestamp : false;
+        return prog ? !isDueForReview(prog, nowDate) : false;
       })
       .sort(
         (a, b) =>
