@@ -3,30 +3,17 @@
 import { useState } from 'react';
 import { Brain, Info } from 'lucide-react';
 import { SRS_STAGES } from '@/lib/srs';
-import { WordProgress } from '@/types';
 
-interface ForgettingCurveChartProps {
-  progressMap: Record<string, WordProgress>;
-}
-
-// Y тэнхлэг: 100% = y:58, 90% = y:103, 80% = y:148, 70% = y:193, 60% = y:238
 const STAGES_GEOMETRY = [
-  { stage: 1, x: 185, dropY: 148, label: '1 хоног', shortDay: '1' },
-  { stage: 2, x: 315, dropY: 148, label: '3 хоног', shortDay: '3' },
-  { stage: 3, x: 455, dropY: 148, label: '7 хоног', shortDay: '7' },
-  { stage: 4, x: 600, dropY: 128, label: '14 хоног', shortDay: '14' },
-  { stage: 5, x: 745, dropY: 103, label: '30 хоног', shortDay: '30' },
+  { stage: 1, x: 185, dropY: 148, label: '1 хоног' },
+  { stage: 2, x: 315, dropY: 148, label: '3 хоног' },
+  { stage: 3, x: 455, dropY: 148, label: '7 хоног' },
+  { stage: 4, x: 600, dropY: 128, label: '14 хоног' },
+  { stage: 5, x: 745, dropY: 103, label: '30 хоног' },
 ];
 
-export function ForgettingCurveChart({ progressMap }: ForgettingCurveChartProps) {
+export function ForgettingCurveChart() {
   const [selectedStage, setSelectedStage] = useState<number>(1);
-  const progressValues = Object.values(progressMap);
-
-  const stageCounts: Record<number, number> = {};
-  for (let s = 1; s <= 6; s++) {
-    stageCounts[s] = progressValues.filter((p) => p.stage === s).length;
-  }
-
   const activeInfo = SRS_STAGES[selectedStage] ?? SRS_STAGES[1];
 
   return (
@@ -41,7 +28,7 @@ export function ForgettingCurveChart({ progressMap }: ForgettingCurveChartProps)
               МАРТАЛТЫН МУРУЙ <span className="text-sky-300 font-semibold">(H. Ebbinghaus)</span>
             </h2>
             <p className="text-sm text-slate-300 mt-0.5">
-              Давталт хийх бүрд санах ой 100% руу сэргэж, мартагдах хурд нь удааширна.
+              Үг бүрийг сурсан өдрөөс нь эхлэн 1, 3, 7, 14, 30 хоногийн мөчлөгөөр давтахад санах ой 100% руу сэргэж, мартагдах хурд удааширна.
             </p>
           </div>
         </div>
@@ -56,9 +43,9 @@ export function ForgettingCurveChart({ progressMap }: ForgettingCurveChartProps)
         </div>
       </div>
 
-      {/* Ebbinghaus Curve SVG matching the reference diagram */}
+      {/* Ebbinghaus Curve Educational Diagram */}
       <div className="w-full overflow-x-auto">
-        <svg viewBox="0 0 850 295" className="w-full min-w-[680px] h-auto select-none">
+        <svg viewBox="0 0 850 285" className="w-full min-w-[680px] h-auto select-none">
           <defs>
             <marker
               id="orangeArrow"
@@ -72,7 +59,7 @@ export function ForgettingCurveChart({ progressMap }: ForgettingCurveChartProps)
             </marker>
           </defs>
 
-          {/* Top Annotations: "Анх сурсан" & "ДАВТСАН" */}
+          {/* Top Annotations */}
           <text
             x="92"
             y="22"
@@ -104,7 +91,6 @@ export function ForgettingCurveChart({ progressMap }: ForgettingCurveChartProps)
           >
             ДАВТСАН
           </text>
-          {/* Horizontal orange bracket connecting review points */}
           <line x1="185" y1="28" x2="745" y2="28" stroke="#f59e0b" strokeWidth="1.8" />
           {STAGES_GEOMETRY.map((st) => (
             <line
@@ -132,7 +118,7 @@ export function ForgettingCurveChart({ progressMap }: ForgettingCurveChartProps)
             Санах хувь (%)
           </text>
 
-          {/* Fine Grid & Y-Axis Ticks (100%, 90%, 80%, 70%, 60%) */}
+          {/* Y-Axis Grid & Labels */}
           {[
             { y: 58, label: '100%' },
             { y: 103, label: '90%' },
@@ -163,7 +149,7 @@ export function ForgettingCurveChart({ progressMap }: ForgettingCurveChartProps)
             </g>
           ))}
 
-          {/* Vertical Grid Lines at Stage Positions */}
+          {/* Vertical Grid Lines */}
           {[92, ...STAGES_GEOMETRY.map((s) => s.x), 815].map((vx, i) => (
             <line
               key={`vg-${i}`}
@@ -176,11 +162,11 @@ export function ForgettingCurveChart({ progressMap }: ForgettingCurveChartProps)
             />
           ))}
 
-          {/* Main Left & Bottom Axes */}
+          {/* Main Axes */}
           <line x1="92" y1="54" x2="92" y2="242" stroke="#94a3b8" strokeWidth="2" />
           <line x1="88" y1="238" x2="820" y2="238" stroke="#94a3b8" strokeWidth="2" />
 
-          {/* Faint Gray Unreviewed Decay Branches (if you DON'T review) */}
+          {/* Gray Decay Curves (Unreviewed) */}
           <path
             d="M 185 148 Q 230 198, 315 238"
             fill="none"
@@ -210,7 +196,7 @@ export function ForgettingCurveChart({ progressMap }: ForgettingCurveChartProps)
             opacity="0.65"
           />
 
-          {/* Vertical Dashed Teal Recovery Lines (Jumping back to 100% upon review) */}
+          {/* Vertical Dashed Teal Recovery Lines */}
           {STAGES_GEOMETRY.map((st) => (
             <line
               key={`dash-${st.stage}`}
@@ -224,8 +210,7 @@ export function ForgettingCurveChart({ progressMap }: ForgettingCurveChartProps)
             />
           ))}
 
-          {/* Active Teal Ebbinghaus Curves (Progressive Flattening after each review) */}
-          {/* 0 -> Day 1 */}
+          {/* Active Teal Ebbinghaus Curves */}
           <path
             d="M 92 58 Q 122 115, 185 148"
             fill="none"
@@ -233,7 +218,6 @@ export function ForgettingCurveChart({ progressMap }: ForgettingCurveChartProps)
             strokeWidth="3.2"
             strokeLinecap="round"
           />
-          {/* Day 1 -> Day 3 */}
           <path
             d="M 185 58 Q 235 112, 315 148"
             fill="none"
@@ -241,7 +225,6 @@ export function ForgettingCurveChart({ progressMap }: ForgettingCurveChartProps)
             strokeWidth="3.2"
             strokeLinecap="round"
           />
-          {/* Day 3 -> Day 7 */}
           <path
             d="M 315 58 Q 375 110, 455 148"
             fill="none"
@@ -249,7 +232,6 @@ export function ForgettingCurveChart({ progressMap }: ForgettingCurveChartProps)
             strokeWidth="3.2"
             strokeLinecap="round"
           />
-          {/* Day 7 -> Day 14 */}
           <path
             d="M 455 58 Q 520 98, 600 128"
             fill="none"
@@ -257,7 +239,6 @@ export function ForgettingCurveChart({ progressMap }: ForgettingCurveChartProps)
             strokeWidth="3.2"
             strokeLinecap="round"
           />
-          {/* Day 14 -> Day 30 */}
           <path
             d="M 600 58 Q 670 84, 745 103"
             fill="none"
@@ -265,7 +246,6 @@ export function ForgettingCurveChart({ progressMap }: ForgettingCurveChartProps)
             strokeWidth="3.2"
             strokeLinecap="round"
           />
-          {/* Day 30+ Long-term retention tail */}
           <path
             d="M 745 58 Q 780 68, 815 76"
             fill="none"
@@ -274,10 +254,9 @@ export function ForgettingCurveChart({ progressMap }: ForgettingCurveChartProps)
             strokeLinecap="round"
           />
 
-          {/* Interactive Stage Nodes & Word Count Badges */}
+          {/* Interactive Stage Nodes */}
           {STAGES_GEOMETRY.map((st) => {
             const isSelected = selectedStage === st.stage;
-            const count = stageCounts[st.stage] ?? 0;
             return (
               <g
                 key={st.stage}
@@ -287,35 +266,12 @@ export function ForgettingCurveChart({ progressMap }: ForgettingCurveChartProps)
                 <circle
                   cx={st.x}
                   cy="58"
-                  r={isSelected ? 7.5 : 5.5}
+                  r={isSelected ? 8 : 6}
                   fill={isSelected ? '#f59e0b' : '#2dd4bf'}
                   stroke="#0b0f17"
                   strokeWidth="2.5"
                 />
 
-                {/* Word count pill */}
-                <g transform={`translate(${st.x - 24}, 68)`}>
-                  <rect
-                    width="48"
-                    height="20"
-                    rx="6"
-                    fill={isSelected ? '#0284c7' : '#1e293b'}
-                    stroke={isSelected ? '#7dd3fc' : '#334155'}
-                  />
-                  <text
-                    x="24"
-                    y="14"
-                    textAnchor="middle"
-                    fill="#f8fafc"
-                    fontSize="11"
-                    fontWeight="bold"
-                    fontFamily="monospace"
-                  >
-                    {count} үг
-                  </text>
-                </g>
-
-                {/* X-axis tick label */}
                 <text
                   x={st.x}
                   y="258"
@@ -334,10 +290,9 @@ export function ForgettingCurveChart({ progressMap }: ForgettingCurveChartProps)
             0
           </text>
 
-          {/* X-Axis Bottom Title */}
           <text
             x="455"
-            y="283"
+            y="280"
             textAnchor="middle"
             fill="#cbd5e1"
             fontSize="13"
@@ -354,14 +309,13 @@ export function ForgettingCurveChart({ progressMap }: ForgettingCurveChartProps)
           <Info className="w-5 h-5 text-sky-400 shrink-0 mt-0.5" />
           <div>
             <p className="text-base font-bold text-white">
-              Шат {activeInfo.stage}: {activeInfo.label} дараах давталт —{' '}
-              <span className="text-sky-300">{stageCounts[activeInfo.stage] ?? 0} үг байна</span>
+              {activeInfo.stage}-р давталт ({activeInfo.label} дараа)
             </p>
             <p className="text-sm text-slate-300 mt-0.5">{activeInfo.description}</p>
           </div>
         </div>
-        <div className="text-sm font-mono bg-[#0b0f17] border border-slate-800 px-3.5 py-2 rounded-xl text-teal-300 shrink-0">
-          Сэргээгдэх түвшин: 100%
+        <div className="text-xs sm:text-sm font-mono bg-[#0b0f17] border border-slate-800 px-3.5 py-2 rounded-xl text-teal-300 shrink-0">
+          Санах ой 100% сэргэнэ
         </div>
       </div>
     </div>

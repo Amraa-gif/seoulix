@@ -17,6 +17,7 @@ import {
 import { useApp } from '@/context/AppContext';
 import { formatExactReviewDate, SRS_STAGES } from '@/lib/srs';
 import { ForgettingCurveChart } from '@/components/ForgettingCurveChart';
+import { OfficialCalendar } from '@/components/OfficialCalendar';
 
 type DailyListTab = 'due' | 'learnedToday' | 'upcoming';
 
@@ -25,6 +26,7 @@ export default function DashboardPage() {
     user,
     words,
     progressMap,
+    logs,
     dueWords,
     newWordsToday,
     learnedTodayWords,
@@ -128,8 +130,11 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Ebbinghaus Forgetting Curve Interactive Visualization */}
-      <ForgettingCurveChart progressMap={progressMap} />
+      {/* Calendar showing daily scheduled review counts & history */}
+      <OfficialCalendar logs={logs} progressMap={progressMap} words={words} />
+
+      {/* Conceptual Ebbinghaus Forgetting Curve Explanation */}
+      <ForgettingCurveChart />
 
       {/* Clear Daily Word Schedule & Tracker */}
       <div className="rounded-3xl border border-slate-800 bg-[#111724] p-6 sm:p-7 space-y-6">

@@ -94,7 +94,7 @@ export default function AnalyticsPage() {
       </div>
 
       {/* Official Stylish Monthly Calendar */}
-      <OfficialCalendar logs={logs} />
+      <OfficialCalendar logs={logs} progressMap={progressMap} words={words} />
 
       {/* 14-Day Activity Chart & Memory Depth Breakdown */}
       <div className="grid lg:grid-cols-12 gap-6">
